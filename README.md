@@ -1,4 +1,12 @@
 # sm64ex
+
+## Regular font edition
+
+This copy adds runtime TrueType/OpenType fonts for dialogue and small menu
+text. See [REGULAR_FONTS.md](REGULAR_FONTS.md) for the Linux build instructions,
+font selection, scope and verification notes. The original font remains
+available with `--no-font`.
+
 Fork of [sm64-port/sm64-port](https://github.com/sm64-port/sm64-port) with additional features. 
 
 Feel free to report bugs and contribute, but remember, there must be **no upload of any copyrighted asset**. 

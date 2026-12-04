@@ -19,6 +19,8 @@ static void print_help(void) {
     printf("%-20s\tSaves the configuration file as CONFIGNAME.\n", "--configfile CONFIGNAME");
     printf("%-20s\tSets additional data directory name (only 'res' is used by default).\n", "--gamedir DIRNAME");
     printf("%-20s\tOverrides the default save/config path ('!' expands to executable path).\n", "--savepath SAVEPATH");
+    printf("%-20s\tUses a TrueType/OpenType file for dialogue text.\n", "--font FILE");
+    printf("%-20s\tUses the original dialogue font. Last font option wins.\n", "--no-font");
     printf("%-20s\tStarts the game in full screen mode.\n", "--fullscreen");
     printf("%-20s\tSkips the Peach and Castle intro when starting a new game.\n", "--skip-intro");
     printf("%-20s\tStarts the game in windowed mode.\n", "--windowed");
@@ -57,6 +59,19 @@ void parse_cli_opts(int argc, char* argv[]) {
 
         else if (strcmp(argv[i], "--cheats") == 0) // Enable cheats menu
             Cheats.EnableCheats = true;
+
+        else if (strcmp(argv[i], "--font") == 0) {
+            if ((i + 1) >= argc || argv[i + 1][0] == '-' || argv[i + 1][0] == '\0') {
+                fprintf(stderr, "--font requires a font file path.\n");
+            } else if (arg_string("--font", argv[++i], gCLIOpts.FontFile)) {
+                gCLIOpts.NoFont = 0;
+            }
+        }
+
+        else if (strcmp(argv[i], "--no-font") == 0) {
+            gCLIOpts.NoFont = 1;
+            gCLIOpts.FontFile[0] = '\0';
+        }
 
         else if (strcmp(argv[i], "--poolsize") == 0) // Main pool size
             arg_uint("--poolsize", argv[++i], &gCLIOpts.PoolSize);

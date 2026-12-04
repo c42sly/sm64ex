@@ -49,6 +49,8 @@ EXT_OPTIONS_MENU ?= 1
 TEXTSAVES ?= 0
 # Load resources from external files
 EXTERNAL_DATA ?= 0
+# Load regular TrueType/OpenType dialogue fonts through FreeType
+REGULAR_FONTS ?= 1
 # Enable Discord Rich Presence
 DISCORDRPC ?= 0
 
@@ -167,7 +169,7 @@ VERSION_ASFLAGS := --defsym $(VERSION_DEF)=1
 
 # Stuff for showing the git hash in the intro on nightly builds
 # From https://stackoverflow.com/questions/44038428/include-git-commit-hash-and-or-branch-name-in-c-c-source
-ifeq ($(shell git rev-parse --abbrev-ref HEAD),nightly)
+ifeq ($(shell git rev-parse --abbrev-ref HEAD 2>/dev/null),nightly)
   GIT_HASH := $(shell git rev-parse --short HEAD)
   VERSION_CFLAGS += -DNIGHTLY -DGIT_HASH="\"$(GIT_HASH)\""
 endif
@@ -246,6 +248,21 @@ else
 endif
 
 ################### Universal Dependencies ###################
+
+# These may be overridden for a cross compiler or a custom FreeType installation.
+PKG_CONFIG ?= $(CROSS)pkg-config
+FREETYPE_CFLAGS ?= $(shell $(PKG_CONFIG) --cflags freetype2 2>/dev/null)
+FREETYPE_LIBS ?= $(shell $(PKG_CONFIG) --libs freetype2 2>/dev/null)
+
+ifeq ($(REGULAR_FONTS),1)
+  # Cleaning and variable inspection must work without optional development files.
+  FONT_BUILD_GOALS := $(filter-out clean cleantools distclean print-%,$(if $(MAKECMDGOALS),$(MAKECMDGOALS),all))
+  ifneq ($(strip $(FONT_BUILD_GOALS)),)
+    ifeq ($(strip $(FREETYPE_LIBS)),)
+      $(error REGULAR_FONTS=1 requires FreeType development files and pkg-config. On Debian/Ubuntu install libfreetype6-dev pkg-config; alternatively set FREETYPE_CFLAGS and FREETYPE_LIBS or build with REGULAR_FONTS=0)
+    endif
+  endif
+endif
 
 # (This is a bit hacky, but a lot of rules implicitly depend
 # on tools and assets, and we use directory globs further down
@@ -587,6 +604,11 @@ endif
 
 # Check for enhancement options
 
+ifeq ($(REGULAR_FONTS),1)
+  CC_CHECK += -DREGULAR_FONTS $(FREETYPE_CFLAGS)
+  CFLAGS += -DREGULAR_FONTS $(FREETYPE_CFLAGS)
+endif
+
 # Check for Puppycam option
 ifeq ($(BETTERCAMERA),1)
   CC_CHECK += -DBETTERCAMERA
@@ -684,6 +706,10 @@ else
   endif
 
 endif # End of LDFLAGS
+
+ifeq ($(REGULAR_FONTS),1)
+  LDFLAGS += $(FREETYPE_LIBS)
+endif
 
 # Prevent a crash with -sopt
 export LANG := C

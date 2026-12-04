@@ -27,6 +27,7 @@
 #include "pc_main.h"
 #include "cliopts.h"
 #include "configfile.h"
+#include "regular_font.h"
 #include "controller/controller_api.h"
 #include "controller/controller_keyboard.h"
 #include "fs/fs.h"
@@ -127,6 +128,7 @@ void game_deinit(void) {
     controller_shutdown();
     audio_shutdown();
     gfx_shutdown();
+    pc_font_shutdown();
     inited = false;
 }
 
@@ -171,12 +173,36 @@ static void on_anim_frame(double time) {
 }
 #endif
 
+static void init_regular_font(void) {
+    char path[SYS_MAX_PATH];
+    if (gCLIOpts.NoFont) return;
+    if (gCLIOpts.FontFile[0]) {
+        pc_font_init(fs_convert_path(path, sizeof(path), gCLIOpts.FontFile));
+        return;
+    }
+
+    /* A font beside the executable works regardless of the launch directory.
+     * Working-directory candidates are convenient when running from source. */
+    static const char *const candidates[] = {
+        "!/font.ttf", "!/font.otf", "!/fonts/dialog.ttf", "!/fonts/dialog.otf",
+        "font.ttf", "font.otf", "fonts/dialog.ttf", "fonts/dialog.otf"
+    };
+    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
+        fs_convert_path(path, sizeof(path), candidates[i]);
+        if (fs_sys_file_exists(path)) {
+            pc_font_init(path);
+            return;
+        }
+    }
+}
+
 void main_func(void) {
     const char *gamedir = gCLIOpts.GameDir[0] ? gCLIOpts.GameDir : FS_BASEDIR;
     const char *userpath = gCLIOpts.SavePath[0] ? gCLIOpts.SavePath : sys_user_path();
     fs_init(sys_ropaths, gamedir, userpath);
 
     configfile_load(configfile_name());
+    init_regular_font();
 
     if (gCLIOpts.FullScreen == 1)
         configWindow.fullscreen = true;

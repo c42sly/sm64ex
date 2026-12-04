@@ -24,6 +24,8 @@
 #include "types.h"
 #include "macros.h"
 #include "pc/cheats.h"
+#include "pc/regular_font.h"
+#include "pc/regular_font_chars.h"
 #ifdef BETTERCAMERA
 #include "bettercamera.h"
 #endif
@@ -118,6 +120,36 @@ s8 gLastDialogResponse = 0;
 u8 gMenuHoldKeyIndex = 0;
 u8 gMenuHoldKeyTimer = 0;
 s32 gDialogResponse = 0;
+
+/* Keep the original advances: authored dialogue lines and menu centring rely
+ * on them. Only the glyph image changes; transforms and clipping stay native. */
+static unsigned regular_font_advance(u8 c, enum PcFontStyle style) {
+#if defined(VERSION_JP) || defined(VERSION_SH)
+    (void)c;
+    return style == PC_FONT_MENU ? 9 : 10;
+#else
+    (void)style;
+    return gDialogCharWidths[c];
+#endif
+}
+
+static enum PcFontLayout regular_dialog_layout(void) {
+#if defined(VERSION_EU)
+    return PC_FONT_EU_DIALOG;
+#elif defined(VERSION_US)
+    return PC_FONT_US_DIALOG;
+#elif defined(VERSION_SH)
+    return PC_FONT_SH_DIALOG;
+#else
+    return PC_FONT_UPRIGHT;
+#endif
+}
+
+static const u8 *regular_font_glyph(u8 c, enum PcFontStyle style) {
+    return pc_font_get_texture(pc_font_character(c), style,
+        style == PC_FONT_MENU ? PC_FONT_UPRIGHT : regular_dialog_layout(),
+        regular_font_advance(c, style));
+}
 
 #if !defined(EXTERNAL_DATA) && (defined(VERSION_JP) || defined(VERSION_SH) || defined(VERSION_EU))
 #ifdef VERSION_EU
@@ -249,15 +281,16 @@ static inline u8 *convert_ia8_char(u8 c, u16 *tex, s16 w, s16 h) {
 void render_generic_char(u8 c) {
     void **fontLUT;
     void *packedTexture;
+    const u8 *regularTexture = regular_font_glyph(c, PC_FONT_DIALOG);
 #if defined(VERSION_JP) || defined(VERSION_SH)
     void *unpackedTexture;
 #endif
 
     fontLUT = segmented_to_virtual(main_font_lut);
-    packedTexture = segmented_to_virtual(fontLUT[c]);
+    packedTexture = regularTexture ? (void *)regularTexture : segmented_to_virtual(fontLUT[c]);
 
 #if defined(VERSION_JP) || defined(VERSION_SH)
-    unpackedTexture = convert_ia8_char(c, packedTexture, 8, 16);
+    unpackedTexture = regularTexture ? (void *)regularTexture : convert_ia8_char(c, packedTexture, 8, 16);
 
     gDPPipeSync(gDisplayListHead++);
     gDPSetTextureImage(gDisplayListHead++, G_IM_FMT_IA, G_IM_SIZ_8b, 1, VIRTUAL_TO_PHYSICAL(unpackedTexture));
@@ -306,14 +339,20 @@ static u8 *convert_ia4_char(u8 c, u8 *tex, s16 w, s16 h) {
 #endif
 }
 
-void render_generic_char_at_pos(s16 xPos, s16 yPos, u8 c) {
+static void *original_eu_char_texture(u8 c) {
+    void **fontLUT = segmented_to_virtual(main_font_lut);
+    return convert_ia4_char(c, segmented_to_virtual(fontLUT[c]), 8, 8);
+}
+
+static void render_eu_char_at_pos(s16 xPos, s16 yPos, u8 c, const u8 *overrideTexture) {
     void **fontLUT;
     void *packedTexture;
     void *unpackedTexture;
 
     fontLUT = segmented_to_virtual(main_font_lut);
     packedTexture = segmented_to_virtual(fontLUT[c]);
-    unpackedTexture = convert_ia4_char(c, packedTexture, 8, 8);
+    if (!overrideTexture) overrideTexture = regular_font_glyph(c, PC_FONT_DIALOG);
+    unpackedTexture = overrideTexture ? (void *)overrideTexture : convert_ia4_char(c, packedTexture, 8, 8);
 
     gDPPipeSync(gDisplayListHead++);
     gDPSetTextureImage(gDisplayListHead++, G_IM_FMT_IA, G_IM_SIZ_16b, 1, VIRTUAL_TO_PHYSICAL(unpackedTexture));
@@ -322,15 +361,35 @@ void render_generic_char_at_pos(s16 xPos, s16 yPos, u8 c) {
                             G_TX_RENDERTILE, 8 << 6, 4 << 6, 1 << 10, 1 << 10);
 }
 
+void render_generic_char_at_pos(s16 xPos, s16 yPos, u8 c) {
+    render_eu_char_at_pos(xPos, yPos, c, NULL);
+}
+
+static const u8 *regular_accented_glyph(u8 letter, u8 diacritic, enum PcFontStyle style) {
+    return pc_font_get_texture(pc_font_accented_character(letter, diacritic), style,
+        style == PC_FONT_MENU ? PC_FONT_UPRIGHT : PC_FONT_EU_DIALOG,
+        regular_font_advance(letter, style));
+}
+
 void render_lowercase_diacritic(s16 *xPos, s16 *yPos, u8 letter, u8 diacritic) {
-    render_generic_char_at_pos(*xPos, *yPos, letter);
-    render_generic_char_at_pos(*xPos, *yPos, diacritic + 0xE7);
+    const u8 *regularTexture = regular_accented_glyph(letter, diacritic, PC_FONT_DIALOG);
+    if (regularTexture) {
+        render_eu_char_at_pos(*xPos, *yPos, letter, regularTexture);
+    } else {
+        render_eu_char_at_pos(*xPos, *yPos, letter, original_eu_char_texture(letter));
+        render_generic_char_at_pos(*xPos, *yPos, diacritic + 0xE7);
+    }
     *xPos += gDialogCharWidths[letter];
 }
 
 void render_uppercase_diacritic(s16 *xPos, s16 *yPos, u8 letter, u8 diacritic) {
-    render_generic_char_at_pos(*xPos, *yPos, letter);
-    render_generic_char_at_pos(*xPos, *yPos - 4, diacritic + 0xE3);
+    const u8 *regularTexture = regular_accented_glyph(letter, diacritic, PC_FONT_DIALOG);
+    if (regularTexture) {
+        render_eu_char_at_pos(*xPos, *yPos, letter, regularTexture);
+    } else {
+        render_eu_char_at_pos(*xPos, *yPos, letter, original_eu_char_texture(letter));
+        render_generic_char_at_pos(*xPos, *yPos - 4, diacritic + 0xE3);
+    }
     *xPos += gDialogCharWidths[letter];
 }
 #endif // VERSION_EU
@@ -623,11 +682,14 @@ void print_hud_lut_string(s8 hudLUT, s16 x, s16 y, const u8 *str) {
 #ifdef VERSION_EU
 void print_menu_char_umlaut(s16 x, s16 y, u8 chr) {
     void **fontLUT = segmented_to_virtual(menu_font_lut);
+    const u8 *regularTexture = regular_accented_glyph(chr, 2, PC_FONT_MENU);
 
-    gDPSetTextureImage(gDisplayListHead++, G_IM_FMT_IA, G_IM_SIZ_8b, 1, fontLUT[chr]);
+    gDPSetTextureImage(gDisplayListHead++, G_IM_FMT_IA, G_IM_SIZ_8b, 1, regularTexture ? regularTexture : fontLUT[chr]);
     gDPLoadSync(gDisplayListHead++);
     gDPLoadBlock(gDisplayListHead++, G_TX_LOADTILE, 0, 0, 8 * 8 - 1, CALC_DXT(8, G_IM_SIZ_8b_BYTES));
     gSPTextureRectangle(gDisplayListHead++, x << 2, y << 2, (x + 8) << 2, (y + 8) << 2, G_TX_RENDERTILE, 0, 0, 1 << 10, 1 << 10);
+
+    if (regularTexture) return;
 
     gDPSetTextureImage(gDisplayListHead++, G_IM_FMT_IA, G_IM_SIZ_8b, 1, fontLUT[DIALOG_CHAR_UMLAUT]);
     gDPLoadSync(gDisplayListHead++);
@@ -642,6 +704,7 @@ void print_menu_generic_string(s16 x, s16 y, const u8 *str) {
     s32 curX = x;
     s32 curY = y;
     void **fontLUT = segmented_to_virtual(menu_font_lut);
+    const u8 *regularTexture;
 
     while (str[strPos] != DIALOG_CHAR_TERMINATOR) {
         switch (str[strPos]) {
@@ -670,7 +733,9 @@ void print_menu_generic_string(s16 x, s16 y, const u8 *str) {
                 curX += 4;
                 break;
             default:
-                gDPSetTextureImage(gDisplayListHead++, G_IM_FMT_IA, G_IM_SIZ_8b, 1, fontLUT[str[strPos]]);
+                regularTexture = regular_font_glyph(str[strPos], PC_FONT_MENU);
+                gDPSetTextureImage(gDisplayListHead++, G_IM_FMT_IA, G_IM_SIZ_8b, 1,
+                    regularTexture ? regularTexture : fontLUT[str[strPos]]);
                 gDPLoadSync(gDisplayListHead++);
                 gDPLoadBlock(gDisplayListHead++, G_TX_LOADTILE, 0, 0, 8 * 8 - 1, CALC_DXT(8, G_IM_SIZ_8b_BYTES));
                 gSPTextureRectangle(gDisplayListHead++, curX << 2, curY << 2, (curX + 8) << 2,
@@ -1018,7 +1083,8 @@ void change_and_flash_dialog_text_color_lines(s8 colorMode, s8 lineNum) {
 }
 
 #ifdef VERSION_EU
-void render_generic_dialog_char_at_pos(struct DialogEntry *dialog, s16 x, s16 y, u8 c) {
+static void render_eu_dialog_char_at_pos(struct DialogEntry *dialog, s16 x, s16 y, u8 c,
+                                       const u8 *overrideTexture) {
     s16 width;
     s16 height;
     s16 tmpX;
@@ -1038,12 +1104,17 @@ void render_generic_dialog_char_at_pos(struct DialogEntry *dialog, s16 x, s16 y,
 
     fontLUT = segmented_to_virtual(main_font_lut);
     packedTexture = segmented_to_virtual(fontLUT[c]);
-    unpackedTexture = convert_ia4_char(c, packedTexture, 8, 8);
+    if (!overrideTexture) overrideTexture = regular_font_glyph(c, PC_FONT_DIALOG);
+    unpackedTexture = overrideTexture ? (void *)overrideTexture : convert_ia4_char(c, packedTexture, 8, 8);
 
     gDPSetTextureImage(gDisplayListHead++, G_IM_FMT_IA, G_IM_SIZ_16b, 1, VIRTUAL_TO_PHYSICAL(unpackedTexture));
     gSPDisplayList(gDisplayListHead++, dl_ia_text_tex_settings);
     gSPTextureRectangleFlip(gDisplayListHead++, xCoord << 2, (yCoord - height) << 2,
                             (xCoord + width) << 2, yCoord << 2, G_TX_RENDERTILE, 8 << 6, 4 << 6, 1 << 10, 1 << 10);
+}
+
+void render_generic_dialog_char_at_pos(struct DialogEntry *dialog, s16 x, s16 y, u8 c) {
+    render_eu_dialog_char_at_pos(dialog, x, y, c, NULL);
 }
 #endif
 
@@ -1191,14 +1262,24 @@ void render_multi_text_string_lines(s8 multiTextId, s8 lineNum, s16 *linePos, s8
 
 #ifdef VERSION_EU
 void render_dialog_lowercase_diacritic(struct DialogEntry *dialog, u8 chr, u8 diacritic) {
-    render_generic_dialog_char_at_pos(dialog, gDialogX, gDialogY, chr);
-    render_generic_dialog_char_at_pos(dialog, gDialogX, gDialogY, diacritic + 0xE7);
+    const u8 *regularTexture = regular_accented_glyph(chr, diacritic, PC_FONT_DIALOG);
+    if (regularTexture) {
+        render_eu_dialog_char_at_pos(dialog, gDialogX, gDialogY, chr, regularTexture);
+    } else {
+        render_eu_dialog_char_at_pos(dialog, gDialogX, gDialogY, chr, original_eu_char_texture(chr));
+        render_generic_dialog_char_at_pos(dialog, gDialogX, gDialogY, diacritic + 0xE7);
+    }
     gDialogX += gDialogCharWidths[chr];
 }
 
 void render_dialog_uppercase_diacritic(struct DialogEntry *dialog, u8 chr, u8 diacritic) {
-    render_generic_dialog_char_at_pos(dialog, gDialogX, gDialogY, chr);
-    render_generic_dialog_char_at_pos(dialog, gDialogX, gDialogY - 4, diacritic + 0xE3);
+    const u8 *regularTexture = regular_accented_glyph(chr, diacritic, PC_FONT_DIALOG);
+    if (regularTexture) {
+        render_eu_dialog_char_at_pos(dialog, gDialogX, gDialogY, chr, regularTexture);
+    } else {
+        render_eu_dialog_char_at_pos(dialog, gDialogX, gDialogY, chr, original_eu_char_texture(chr));
+        render_generic_dialog_char_at_pos(dialog, gDialogX, gDialogY - 4, diacritic + 0xE3);
+    }
     gDialogX += gDialogCharWidths[chr];
 }
 #endif

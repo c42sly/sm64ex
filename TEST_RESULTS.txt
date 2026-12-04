@@ -1,0 +1,37 @@
+Regular font edition: validation record
+Date: 2026-11-13
+Upstream: sm64pc/sm64ex nightly
+Base commit: d7ca2c04364a6dd0dac58b47151e04e26887e6f0
+
+PASS - TrueType rasterization: DejaVu Sans (system fixture).
+PASS - CFF OpenType rasterization: Nimbus Sans (system fixture).
+PASS - Invalid and missing font files fall back instead of aborting.
+PASS - Missing/invalid codepoints, stable cache keys and lifecycle checks.
+PASS - Glyph bounds, transparent borders, partial alpha and descenders.
+PASS - Enabled and disabled font module compile with -Wall -Wextra -Werror.
+PASS - AddressSanitizer and UndefinedBehaviorSanitizer rasterizer checks.
+       LeakSanitizer was disabled due to this environment's ptrace constraint.
+PASS - Final cap-height-8/baseline-11 rasterizer variant passed glyph checks.
+PASS - Character mappings: US, EU, JP and SH.
+PASS - CLI paths with spaces, option precedence, missing and long arguments.
+PASS - Actual display-list interpreter with embedded texture mode.
+PASS - Actual display-list interpreter with external texture mode.
+PASS - Real command/vertex path: orientation, projection, scissor, color/alpha,
+       sampler isolation, cache reuse and external-name collision protection.
+PASS - Changed translation-unit compilation in all 16 combinations of
+       US/EU/JP/SH x regular fonts on/off x external data on/off.
+PASS - Makefile dependency/flag checks and cleaning without FreeType installed.
+PASS - Source whitespace/error checks.
+
+The graphics tests use a recording backend and mock glyph pixels.
+Real FreeType glyph rasterization is tested separately. No real GPU or
+in-game visual test was performed. No full asset-linked game executable was
+built because the workspace does not contain a ROM or extracted game assets.
+
+Known upstream warning: EU German save/exit string array initializers.
+Known upstream issue outside changed-source tests: SH options_menu.c has an
+implicit declaration of get_str_x_pos_from_center. This patch does not claim
+to repair that separate existing build issue.
+
+Reproduce the relevant checks with ./tests/run_regular_font_checks.sh.
+See REGULAR_FONTS.md for dependency, font selection and build instructions.

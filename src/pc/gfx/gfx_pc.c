@@ -27,6 +27,7 @@
 #include "../platform.h"
 #include "../configfile.h"
 #include "../fs/fs.h"
+#include "../regular_font.h"
 
 #define SUPPORT_CHECK(x) assert(x)
 
@@ -85,6 +86,7 @@ struct TextureHashmapNode {
     uint32_t texture_id;
     uint8_t cms, cmt;
     bool linear_filter;
+    const struct PcFontTexture *font;
 };
 static struct {
     struct TextureHashmapNode *hashmap[HASHMAP_LEN];
@@ -289,8 +291,11 @@ static struct ColorCombiner *gfx_lookup_or_create_color_combiner(uint32_t cc_id)
 
 static bool gfx_texture_cache_lookup(int tile, struct TextureHashmapNode **n, const uint8_t *orig_addr, uint32_t fmt, uint32_t siz) {
     #ifdef EXTERNAL_DATA // hash and compare the data (i.e. the texture name) itself
+    const struct PcFontTexture *font = pc_font_lookup_texture(orig_addr);
     size_t hash = string_hash(orig_addr);
-    #define CMPADDR(x, y) (x && !sys_strcasecmp((const char *)x, (const char *)y))
+    // Generated glyph keys have pointer identity even if an external image has
+    // the same name. Ordinary external textures keep their existing name cache.
+    #define CMPADDR(x, y) ((x) == (y) || (!font && !(*node)->font && (x) && !sys_strcasecmp((const char *)(x), (const char *)(y))))
     #else // hash and compare the address
     size_t hash = (uintptr_t)orig_addr;
     #define CMPADDR(x, y) x == y
@@ -322,6 +327,7 @@ static bool gfx_texture_cache_lookup(int tile, struct TextureHashmapNode **n, co
     (*node)->cms = 0;
     (*node)->cmt = 0;
     (*node)->linear_filter = false;
+    (*node)->font = NULL;
     (*node)->next = NULL;
     (*node)->texture_addr = orig_addr;
     (*node)->fmt = fmt;
@@ -611,6 +617,13 @@ static void import_texture(int tile) {
         return;
     }
 
+    const struct PcFontTexture *font = pc_font_lookup_texture(rdp.loaded_texture[tile].addr);
+    if (font != NULL) {
+        rendering_state.textures[tile]->font = font;
+        gfx_rapi->upload_texture(font->rgba, font->width, font->height);
+        return;
+    }
+
 #ifdef EXTERNAL_DATA
     // the "texture data" is actually a C string with the path to our texture in it
     // load it from an external image in our data path
@@ -856,6 +869,59 @@ static void gfx_sp_vertex(size_t n_vertices, size_t dest_index, const Vtx *verti
     }
 }
 
+static bool gfx_combiner_uses_texture0(uint32_t cc_id) {
+    for (int channel = 0; channel < 2; channel++) {
+        const uint32_t c = (cc_id >> (channel * 12)) & 0xfff;
+        const uint8_t a = c & 7;
+        const uint8_t b = (c >> 3) & 7;
+        const uint8_t factor = (c >> 6) & 7;
+        const uint8_t add = (c >> 9) & 7;
+        if (add == CC_TEXEL0 || add == CC_TEXEL0A) {
+            return true;
+        }
+        // Match the cancellation rules used by gfx_generate_cc(). A previously
+        // loaded font must not change the shader for an untextured draw.
+        if (a != b && factor != CC_0
+            && (a == CC_TEXEL0 || a == CC_TEXEL0A
+                || b == CC_TEXEL0 || b == CC_TEXEL0A
+                || factor == CC_TEXEL0 || factor == CC_TEXEL0A)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void gfx_font_texture_coordinates(const struct PcFontTexture *font,
+                                         float *u, float *v,
+                                         uint32_t tex_width, uint32_t tex_height) {
+    const float original_u = *u;
+    const float original_v = *v;
+
+    // The rasterizer supplies upright RGBA images. Reinterpret the original
+    // display-list coordinates without changing geometry, matrices or scissor.
+    switch (font->layout) {
+        case PC_FONT_US_DIALOG:
+            // gSPTexture(0xffff, 0xffff) reduces the quad's 256/480
+            // coordinates to 255/479 before conversion from S10.5.
+            *u = 1.0f - original_v / (255.0f / 32.0f);
+            *v = 1.0f - original_u / (479.0f / 32.0f);
+            break;
+        case PC_FONT_EU_DIALOG:
+            *u = 1.0f - original_v / 8.0f;
+            *v = 1.0f - original_u / 16.0f;
+            break;
+        case PC_FONT_SH_DIALOG:
+            *u = 1.0f - original_v / 4.0f;
+            *v = 1.0f - original_u / 7.5f;
+            break;
+        case PC_FONT_UPRIGHT:
+        default:
+            *u = original_u / tex_width;
+            *v = original_v / tex_height;
+            break;
+    }
+}
+
 static void gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx) {
     struct LoadedVertex *v1 = &rsp.loaded_vertices[vtx1_idx];
     struct LoadedVertex *v2 = &rsp.loaded_vertices[vtx2_idx];
@@ -936,6 +1002,14 @@ static void gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx) {
     bool use_fog = (rdp.other_mode_l >> 30) == G_BL_CLR_FOG;
     bool texture_edge = (rdp.other_mode_l & CVG_X_ALPHA) == CVG_X_ALPHA;
     bool use_noise = (rdp.other_mode_l & G_AC_DITHER) == G_AC_DITHER;
+
+    if (gfx_combiner_uses_texture0(cc_id)
+        && pc_font_lookup_texture(rdp.loaded_texture[0].addr) != NULL) {
+        // Some menu display lists use texture-edge mode, whose shaders turn
+        // coverage into binary alpha. Keep the font's antialiased coverage.
+        use_alpha = true;
+        texture_edge = false;
+    }
     
     if (texture_edge) {
         use_alpha = true;
@@ -974,18 +1048,23 @@ static void gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx) {
                 import_texture(i);
                 rdp.textures_changed[i] = false;
             }
-            bool linear_filter = configFiltering && ((rdp.other_mode_h & (3U << G_MDSFT_TEXTFILT)) != G_TF_POINT);
-            if (linear_filter != rendering_state.textures[i]->linear_filter || rdp.texture_tile.cms != rendering_state.textures[i]->cms || rdp.texture_tile.cmt != rendering_state.textures[i]->cmt) {
+            const bool is_font = rendering_state.textures[i]->font != NULL;
+            bool linear_filter = is_font || (configFiltering && ((rdp.other_mode_h & (3U << G_MDSFT_TEXTFILT)) != G_TF_POINT));
+            const uint8_t cms = is_font ? G_TX_CLAMP : rdp.texture_tile.cms;
+            const uint8_t cmt = is_font ? G_TX_CLAMP : rdp.texture_tile.cmt;
+            if (linear_filter != rendering_state.textures[i]->linear_filter || cms != rendering_state.textures[i]->cms || cmt != rendering_state.textures[i]->cmt) {
                 gfx_flush();
-                gfx_rapi->set_sampler_parameters(i, linear_filter, rdp.texture_tile.cms, rdp.texture_tile.cmt);
+                gfx_rapi->set_sampler_parameters(i, linear_filter, cms, cmt);
                 rendering_state.textures[i]->linear_filter = linear_filter;
-                rendering_state.textures[i]->cms = rdp.texture_tile.cms;
-                rendering_state.textures[i]->cmt = rdp.texture_tile.cmt;
+                rendering_state.textures[i]->cms = cms;
+                rendering_state.textures[i]->cmt = cmt;
             }
         }
     }
     
     bool use_texture = used_textures[0] || used_textures[1];
+    const struct PcFontTexture *font_texture = used_textures[0]
+        ? rendering_state.textures[0]->font : NULL;
     uint32_t tex_width = (rdp.texture_tile.lrs - rdp.texture_tile.uls + 4) / 4;
     uint32_t tex_height = (rdp.texture_tile.lrt - rdp.texture_tile.ult + 4) / 4;
     
@@ -1004,13 +1083,19 @@ static void gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx) {
         if (use_texture) {
             float u = (v_arr[i]->u - rdp.texture_tile.uls * 8) / 32.0f;
             float v = (v_arr[i]->v - rdp.texture_tile.ult * 8) / 32.0f;
-            if ((rdp.other_mode_h & (3U << G_MDSFT_TEXTFILT)) != G_TF_POINT) {
-                // Linear filter adds 0.5f to the coordinates
-                u += 0.5f;
-                v += 0.5f;
+            if (font_texture != NULL) {
+                gfx_font_texture_coordinates(font_texture, &u, &v, tex_width, tex_height);
+            } else {
+                if ((rdp.other_mode_h & (3U << G_MDSFT_TEXTFILT)) != G_TF_POINT) {
+                    // Linear filter adds 0.5f to the coordinates
+                    u += 0.5f;
+                    v += 0.5f;
+                }
+                u /= tex_width;
+                v /= tex_height;
             }
-            buf_vbo[buf_vbo_len++] = u / tex_width;
-            buf_vbo[buf_vbo_len++] = v / tex_height;
+            buf_vbo[buf_vbo_len++] = u;
+            buf_vbo[buf_vbo_len++] = v;
         }
         
         if (use_fog) {
